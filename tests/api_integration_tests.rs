@@ -72,7 +72,8 @@ use agritech_api::modules::system_modules::dto::{
 };
 use agritech_api::modules::system_modules::service::SystemModulesService;
 use agritech_api::modules::user::dto::{
-    CreateUserRequest, UpdateUserRequest, UserItemResponse, UserProfileResponse,
+    ChangePasswordRequest, CreateUserRequest, UpdateProfileRequest, UpdateUserRequest,
+    UserItemResponse, UserProfileResponse,
 };
 use agritech_api::modules::user::service::UserService;
 use agritech_api::AppState;
@@ -130,11 +131,45 @@ impl UserService for MockUser {
         unreachable!()
     }
     async fn get_profile(&self, id: &str) -> Result<UserProfileResponse, AppError> {
+        let now = chrono::Utc::now();
         Ok(UserProfileResponse {
             user_id: id.to_string(),
+            name: "Staff User".to_string(),
+            email: "staff@agritech.id".to_string(),
             username: "staff_user".to_string(),
             role_id: "role_staff".to_string(),
+            role_name: "STAFF".to_string(),
+            is_active: true,
+            created_at: now,
+            modify_at: now,
         })
+    }
+    async fn update_profile(
+        &self,
+        id: &str,
+        req: UpdateProfileRequest,
+        _actor: &str,
+    ) -> Result<UserProfileResponse, AppError> {
+        let now = chrono::Utc::now();
+        Ok(UserProfileResponse {
+            user_id: id.to_string(),
+            name: req.name.trim().to_string(),
+            email: req.email.trim().to_lowercase(),
+            username: "staff_user".to_string(),
+            role_id: "role_staff".to_string(),
+            role_name: "STAFF".to_string(),
+            is_active: true,
+            created_at: now,
+            modify_at: now,
+        })
+    }
+    async fn change_password(
+        &self,
+        _id: &str,
+        _req: ChangePasswordRequest,
+        _actor: &str,
+    ) -> Result<(), AppError> {
+        Ok(())
     }
 }
 
@@ -1925,6 +1960,77 @@ async fn test_integration_rbac_exempt_routes_allowed_for_unauthorized_role() {
             res.status(),
             StatusCode::OK,
             "Expected 200 OK for exempt route GET {uri}"
+        );
+    }
+
+    // PUT self-service profile & password endpoints must be allowed (200 OK) for unauthorized role
+    for uri in ["/api/v1/users/profile", "/api/v1/masters/users/profile"] {
+        let app = create_app(state.clone());
+        let body = serde_json::json!({
+            "name": "Guest Self Updated",
+            "email": "guest.self@agritech.id"
+        });
+        let req = Request::builder()
+            .method("PUT")
+            .uri(uri)
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "Expected 200 OK for exempt route PUT {uri}"
+        );
+    }
+
+    for uri in [
+        "/api/v1/users/profile/password",
+        "/api/v1/masters/users/profile/password",
+    ] {
+        let app = create_app(state.clone());
+        let body = serde_json::json!({
+            "current_password": "OldPassword123!",
+            "new_password": "NewPassword456!",
+            "confirm_password": "NewPassword456!"
+        });
+        let req = Request::builder()
+            .method("PUT")
+            .uri(uri)
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::OK,
+            "Expected 200 OK for exempt route PUT {uri}"
+        );
+    }
+
+    // Anti-IDOR: PUT /api/v1/users/usr_victim must remain 403 Forbidden for unauthorized role
+    for uri in [
+        "/api/v1/users/usr_victim",
+        "/api/v1/masters/users/usr_victim",
+    ] {
+        let app = create_app(state.clone());
+        let req = Request::builder()
+            .method("PUT")
+            .uri(uri)
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+
+        let res = app.oneshot(req).await.unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::FORBIDDEN,
+            "Expected 403 Forbidden for non-exempt route PUT {uri}"
         );
     }
 }

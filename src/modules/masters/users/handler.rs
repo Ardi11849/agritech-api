@@ -5,17 +5,20 @@ use axum::response::IntoResponse;
 use crate::common::extractor::AppJson;
 use crate::common::response::ApiResponse;
 use crate::middleware::auth::AuthUser;
-use crate::modules::user::dto::{CreateUserRequest, UpdateUserRequest};
+use crate::modules::user::dto::{
+    ChangePasswordRequest, CreateUserRequest, UpdateProfileRequest, UpdateUserRequest,
+};
 use crate::AppState;
 
 #[utoipa::path(
     get,
-    path = "/api/v1/users/profile",
+    path = "/api/v1/masters/users/profile",
     tag = "User Profile",
     security(("BearerAuth" = [])),
     responses(
-        (status = 200, description = "Successfully retrieved user profile", body = ApiResponse<UserProfileResponse>),
-        (status = 401, description = "Unauthorized - Missing or invalid token", body = ApiResponse<()>)
+        (status = 200, description = "Successfully retrieved user profile (alias: /api/v1/users/profile)", body = ApiResponse<UserProfileResponse>),
+        (status = 401, description = "Unauthorized - Missing or invalid token", body = ApiResponse<()>),
+        (status = 404, description = "User profile not found", body = ApiResponse<()>)
     )
 )]
 pub async fn get_profile(
@@ -28,6 +31,60 @@ pub async fn get_profile(
         "Successfully retrieved user profile",
         profile,
     );
+    Ok((status, body))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/masters/users/profile",
+    tag = "User Profile",
+    request_body = UpdateProfileRequest,
+    security(("BearerAuth" = [])),
+    responses(
+        (status = 200, description = "Profil akun berhasil diperbarui (alias: /api/v1/users/profile)", body = ApiResponse<UserProfileResponse>),
+        (status = 400, description = "Validation error", body = ApiResponse<()>),
+        (status = 401, description = "Unauthorized - Missing or invalid token", body = ApiResponse<()>),
+        (status = 404, description = "User not found", body = ApiResponse<()>),
+        (status = 409, description = "Email already in use by another account", body = ApiResponse<()>)
+    )
+)]
+pub async fn update_profile(
+    auth_user: AuthUser,
+    State(state): State<AppState>,
+    AppJson(payload): AppJson<UpdateProfileRequest>,
+) -> Result<impl IntoResponse, crate::common::error::AppError> {
+    let profile = state
+        .user_service
+        .update_profile(&auth_user.user_id, payload, &auth_user.username)
+        .await?;
+    let (status, body) =
+        ApiResponse::success(StatusCode::OK, "Profil akun berhasil diperbarui", profile);
+    Ok((status, body))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/masters/users/profile/password",
+    tag = "User Profile",
+    request_body = ChangePasswordRequest,
+    security(("BearerAuth" = [])),
+    responses(
+        (status = 200, description = "Password berhasil diperbarui (alias: /api/v1/users/profile/password)", body = ApiResponse<()>),
+        (status = 400, description = "Validation error, incorrect current password, mismatch, or password reuse", body = ApiResponse<()>),
+        (status = 401, description = "Unauthorized - Missing or invalid token", body = ApiResponse<()>),
+        (status = 404, description = "User not found", body = ApiResponse<()>)
+    )
+)]
+pub async fn change_password(
+    auth_user: AuthUser,
+    State(state): State<AppState>,
+    AppJson(payload): AppJson<ChangePasswordRequest>,
+) -> Result<impl IntoResponse, crate::common::error::AppError> {
+    state
+        .user_service
+        .change_password(&auth_user.user_id, payload, &auth_user.username)
+        .await?;
+    let (status, body) = ApiResponse::success(StatusCode::OK, "Password berhasil diperbarui", ());
     Ok((status, body))
 }
 

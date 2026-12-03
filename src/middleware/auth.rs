@@ -166,11 +166,13 @@ pub fn resolve_target_module_path(path: &str) -> Result<(&'static str, &'static 
     }
 }
 
-/// Mengevaluasi apakah suatu permintaan merupakan endpoint exempt (pengecualian)
+/// Mengevaluasi apakah suatu permintaan merupakan endpoint exempt (pengecualian RBAC modul)
 /// yang selalu diizinkan bagi pengguna aktif:
 /// 1. GET /api/v1/users/profile atau /api/v1/masters/users/profile
-/// 2. GET /api/v1/roles/{own_role_id} atau /api/v1/masters/roles/{own_role_id}
-/// 3. GET /api/v1/roles/rolePermissions/role/{own_role_id} atau /api/v1/masters/roles/rolePermissions/role/{own_role_id}
+/// 2. PUT /api/v1/users/profile atau /api/v1/masters/users/profile
+/// 3. PUT /api/v1/users/profile/password atau /api/v1/masters/users/profile/password
+/// 4. GET /api/v1/roles/{own_role_id} atau /api/v1/masters/roles/{own_role_id}
+/// 5. GET /api/v1/roles/rolePermissions/role/{own_role_id} atau /api/v1/masters/roles/rolePermissions/role/{own_role_id}
 pub fn is_path_exempt(path: &str, method: &axum::http::Method, own_role_id: &str) -> bool {
     let own_role_path = format!("/api/v1/roles/{}", own_role_id);
     let own_masters_role_path = format!("/api/v1/masters/roles/{}", own_role_id);
@@ -179,13 +181,22 @@ pub fn is_path_exempt(path: &str, method: &axum::http::Method, own_role_id: &str
         format!("/api/v1/masters/roles/rolePermissions/role/{}", own_role_id);
     let trimmed_path = path.trim_end_matches('/');
 
-    *method == axum::http::Method::GET
-        && (trimmed_path == "/api/v1/users/profile"
-            || trimmed_path == "/api/v1/masters/users/profile"
+    let is_own_profile_path =
+        trimmed_path == "/api/v1/users/profile" || trimmed_path == "/api/v1/masters/users/profile";
+    let is_own_password_path = trimmed_path == "/api/v1/users/profile/password"
+        || trimmed_path == "/api/v1/masters/users/profile/password";
+
+    if *method == axum::http::Method::GET {
+        is_own_profile_path
             || trimmed_path == own_role_path
             || trimmed_path == own_masters_role_path
             || trimmed_path == own_perm_path
-            || trimmed_path == own_masters_perm_path)
+            || trimmed_path == own_masters_perm_path
+    } else if *method == axum::http::Method::PUT {
+        is_own_profile_path || is_own_password_path
+    } else {
+        false
+    }
 }
 
 #[async_trait]
@@ -601,7 +612,9 @@ mod tests {
     #[test]
     fn test_is_path_exempt_rules() {
         let get = axum::http::Method::GET;
+        let put = axum::http::Method::PUT;
         let post = axum::http::Method::POST;
+        let delete = axum::http::Method::DELETE;
         let own_role = "role-abc";
 
         // Exempt endpoints (both legacy and canonical masters routes)
@@ -615,6 +628,23 @@ mod tests {
         assert!(is_path_exempt(
             "/api/v1/masters/users/profile/",
             &get,
+            own_role
+        ));
+        assert!(is_path_exempt("/api/v1/users/profile", &put, own_role));
+        assert!(is_path_exempt("/api/v1/users/profile/", &put, own_role));
+        assert!(is_path_exempt(
+            "/api/v1/masters/users/profile",
+            &put,
+            own_role
+        ));
+        assert!(is_path_exempt(
+            "/api/v1/users/profile/password",
+            &put,
+            own_role
+        ));
+        assert!(is_path_exempt(
+            "/api/v1/masters/users/profile/password",
+            &put,
             own_role
         ));
         assert!(is_path_exempt("/api/v1/roles/role-abc", &get, own_role));
@@ -650,7 +680,7 @@ mod tests {
             own_role
         ));
 
-        // Non-exempt endpoints
+        // Non-exempt endpoints (Anti-IDOR & strict HTTP method checks)
         assert!(!is_path_exempt("/api/v1/roles/other-role", &get, own_role));
         assert!(!is_path_exempt(
             "/api/v1/masters/roles/other-role",
@@ -667,7 +697,30 @@ mod tests {
             &get,
             own_role
         ));
+        assert!(!is_path_exempt(
+            "/api/v1/users/profile/password",
+            &get,
+            own_role
+        ));
+        assert!(!is_path_exempt("/api/v1/users/profile", &delete, own_role));
         assert!(!is_path_exempt("/api/v1/users/profile", &post, own_role));
+        assert!(!is_path_exempt(
+            "/api/v1/users/profile/password",
+            &post,
+            own_role
+        ));
+        assert!(!is_path_exempt("/api/v1/users/usr_other", &put, own_role));
+        assert!(!is_path_exempt(
+            "/api/v1/masters/users/usr_other",
+            &put,
+            own_role
+        ));
+        assert!(!is_path_exempt("/api/v1/roles/role-abc", &put, own_role));
+        assert!(!is_path_exempt(
+            "/api/v1/masters/roles/role-abc",
+            &put,
+            own_role
+        ));
         assert!(!is_path_exempt("/api/v1/users", &get, own_role));
         assert!(!is_path_exempt("/api/v1/sessions", &get, own_role));
         assert!(!is_path_exempt(

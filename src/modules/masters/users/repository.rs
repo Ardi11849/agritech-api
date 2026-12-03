@@ -16,6 +16,24 @@ pub trait UserRepository: Send + Sync {
         email: &str,
         exclude_id: Option<&str>,
     ) -> Result<Option<UserEntity>, AppError>;
+    async fn find_by_email_excluding(
+        &self,
+        email: &str,
+        exclude_id: &str,
+    ) -> Result<Option<UserEntity>, AppError>;
+    async fn update_own_profile(
+        &self,
+        user_id: &str,
+        name: &str,
+        email: &str,
+        actor: &str,
+    ) -> Result<Option<UserItemResponse>, AppError>;
+    async fn update_own_password(
+        &self,
+        user_id: &str,
+        password_hash: &str,
+        actor: &str,
+    ) -> Result<bool, AppError>;
     async fn create_user(&self, user: &UserEntity) -> Result<UserEntity, AppError>;
     async fn update_user(&self, user: &UserEntity) -> Result<UserEntity, AppError>;
     async fn delete_user(&self, id: &str) -> Result<(), AppError>;
@@ -107,6 +125,88 @@ impl UserRepository for PgUserRepository {
         .await?;
 
         Ok(user)
+    }
+
+    async fn find_by_email_excluding(
+        &self,
+        email: &str,
+        exclude_id: &str,
+    ) -> Result<Option<UserEntity>, AppError> {
+        let user = sqlx::query_as::<_, UserEntity>(
+            r#"
+            SELECT id, name, email, username, password, role_id, is_active,
+                   created_at, created_by, modify_at, modify_by
+            FROM users
+            WHERE LOWER(email) = LOWER($1)
+              AND id != $2
+            LIMIT 1
+            "#,
+        )
+        .bind(email)
+        .bind(exclude_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(user)
+    }
+
+    async fn update_own_profile(
+        &self,
+        user_id: &str,
+        name: &str,
+        email: &str,
+        actor: &str,
+    ) -> Result<Option<UserItemResponse>, AppError> {
+        let updated = sqlx::query_as::<_, UserItemResponse>(
+            r#"
+            WITH updated AS (
+                UPDATE users
+                SET name = $1,
+                    email = $2,
+                    modify_at = CURRENT_TIMESTAMP,
+                    modify_by = $3
+                WHERE id = $4
+                RETURNING id, name, email, username, role_id, is_active,
+                          created_at, created_by, modify_at, modify_by
+            )
+            SELECT u.id, u.name, u.email, u.username, u.role_id, r.name AS role_name,
+                   u.is_active, u.created_at, u.created_by, u.modify_at, u.modify_by
+            FROM updated u
+            JOIN roles r ON u.role_id = r.id
+            "#,
+        )
+        .bind(name)
+        .bind(email)
+        .bind(actor)
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(updated)
+    }
+
+    async fn update_own_password(
+        &self,
+        user_id: &str,
+        password_hash: &str,
+        actor: &str,
+    ) -> Result<bool, AppError> {
+        let res = sqlx::query(
+            r#"
+            UPDATE users
+            SET password = $1,
+                modify_at = CURRENT_TIMESTAMP,
+                modify_by = $2
+            WHERE id = $3
+            "#,
+        )
+        .bind(password_hash)
+        .bind(actor)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(res.rows_affected() > 0)
     }
 
     async fn create_user(&self, user: &UserEntity) -> Result<UserEntity, AppError> {
