@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 use std::str::FromStr;
@@ -8,15 +8,24 @@ use uuid::Uuid;
 use crate::common::error::AppError;
 use crate::common::precision::round_to_two_decimals;
 use crate::modules::finance::tax::dto::{
-    PayTaxRequest, TaxReportItem, TaxSettingsDto, TaxStatus, UpdateTaxSettingsRequest,
+    PayTaxRequest, TaxReportItem, TaxSettingsDto, TaxStatus, TaxpayerType,
 };
+
+#[derive(Debug, Clone)]
+pub struct ResolvedTaxSettingsUpdate {
+    pub scheme_name: String,
+    pub rate: Decimal,
+    pub taxpayer_type: TaxpayerType,
+    pub tax_free_threshold: Decimal,
+    pub description: String,
+}
 
 #[async_trait]
 pub trait TaxRepository: Send + Sync {
     async fn get_settings(&self) -> Result<TaxSettingsDto, AppError>;
     async fn update_settings(
         &self,
-        req: UpdateTaxSettingsRequest,
+        req: ResolvedTaxSettingsUpdate,
         actor: &str,
     ) -> Result<TaxSettingsDto, AppError>;
     async fn get_realized_revenue_for_period(
@@ -24,6 +33,11 @@ pub trait TaxRepository: Send + Sync {
         month: i32,
         year: i32,
     ) -> Result<(Decimal, i64), AppError>;
+    async fn get_ytd_revenue_before_period(
+        &self,
+        month: i32,
+        year: i32,
+    ) -> Result<Decimal, AppError>;
     async fn get_report_by_period(
         &self,
         month: i32,
@@ -48,6 +62,27 @@ pub struct PgTaxRepository {
 impl PgTaxRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    fn row_to_tax_settings(&self, r: &sqlx::postgres::PgRow) -> TaxSettingsDto {
+        let rate: Decimal = r.get("rate");
+        let rate_percent = round_to_two_decimals(rate * Decimal::from(100));
+        let taxpayer_type_str: String = r.get("taxpayer_type");
+        let taxpayer_type =
+            TaxpayerType::from_str(&taxpayer_type_str).unwrap_or(TaxpayerType::Individual);
+        let tax_free_threshold: Decimal = r.get("tax_free_threshold");
+
+        TaxSettingsDto {
+            id: r.get("id"),
+            scheme_name: r.get("scheme_name"),
+            rate,
+            rate_percent,
+            taxpayer_type,
+            tax_free_threshold: round_to_two_decimals(tax_free_threshold),
+            description: r.get("description"),
+            modify_at: r.get("modify_at"),
+            modify_by: r.get("modify_by"),
+        }
     }
 
     fn row_to_tax_report(&self, r: &sqlx::postgres::PgRow) -> TaxReportItem {
@@ -81,7 +116,9 @@ impl TaxRepository for PgTaxRepository {
     async fn get_settings(&self) -> Result<TaxSettingsDto, AppError> {
         let row = sqlx::query(
             r#"
-            SELECT id, scheme_name, rate, description, modify_at, modify_by
+            SELECT
+                id, scheme_name, rate, taxpayer_type, tax_free_threshold,
+                description, modify_at, modify_by
             FROM tax_settings
             WHERE is_active = TRUE
             ORDER BY created_at ASC
@@ -95,23 +132,12 @@ impl TaxRepository for PgTaxRepository {
             AppError::Internal("Pengaturan tarif pajak aktif tidak ditemukan di sistem".into())
         })?;
 
-        let rate: Decimal = r.get("rate");
-        let rate_percent = round_to_two_decimals(rate * Decimal::from(100));
-
-        Ok(TaxSettingsDto {
-            id: r.get("id"),
-            scheme_name: r.get("scheme_name"),
-            rate,
-            rate_percent,
-            description: r.get("description"),
-            modify_at: r.get("modify_at"),
-            modify_by: r.get("modify_by"),
-        })
+        Ok(self.row_to_tax_settings(&r))
     }
 
     async fn update_settings(
         &self,
-        req: UpdateTaxSettingsRequest,
+        req: ResolvedTaxSettingsUpdate,
         actor: &str,
     ) -> Result<TaxSettingsDto, AppError> {
         let active_id_row = sqlx::query(
@@ -125,41 +151,37 @@ impl TaxRepository for PgTaxRepository {
             None => "tax_cfg_default".to_string(),
         };
 
-        let description = req.description.as_deref().unwrap_or("");
-
         let updated_row = sqlx::query(
             r#"
-            INSERT INTO tax_settings (id, scheme_name, rate, description, is_active, created_by, modify_by)
-            VALUES ($1, $2, $3, $4, TRUE, $5, $5)
+            INSERT INTO tax_settings (
+                id, scheme_name, rate, taxpayer_type, tax_free_threshold,
+                description, is_active, created_by, modify_by
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7, $7)
             ON CONFLICT (id) DO UPDATE SET
                 scheme_name = EXCLUDED.scheme_name,
                 rate = EXCLUDED.rate,
+                taxpayer_type = EXCLUDED.taxpayer_type,
+                tax_free_threshold = EXCLUDED.tax_free_threshold,
                 description = EXCLUDED.description,
                 modify_at = CURRENT_TIMESTAMP,
                 modify_by = EXCLUDED.modify_by
-            RETURNING id, scheme_name, rate, description, modify_at, modify_by
+            RETURNING
+                id, scheme_name, rate, taxpayer_type, tax_free_threshold,
+                description, modify_at, modify_by
             "#,
         )
         .bind(&id)
         .bind(&req.scheme_name)
         .bind(req.rate)
-        .bind(description)
+        .bind(req.taxpayer_type.to_string())
+        .bind(req.tax_free_threshold)
+        .bind(&req.description)
         .bind(actor)
         .fetch_one(&self.pool)
         .await?;
 
-        let rate: Decimal = updated_row.get("rate");
-        let rate_percent = round_to_two_decimals(rate * Decimal::from(100));
-
-        Ok(TaxSettingsDto {
-            id: updated_row.get("id"),
-            scheme_name: updated_row.get("scheme_name"),
-            rate,
-            rate_percent,
-            description: updated_row.get("description"),
-            modify_at: updated_row.get("modify_at"),
-            modify_by: updated_row.get("modify_by"),
-        })
+        Ok(self.row_to_tax_settings(&updated_row))
     }
 
     async fn get_realized_revenue_for_period(
@@ -167,6 +189,15 @@ impl TaxRepository for PgTaxRepository {
         month: i32,
         year: i32,
     ) -> Result<(Decimal, i64), AppError> {
+        let period_start = NaiveDate::from_ymd_opt(year, month as u32, 1)
+            .ok_or_else(|| AppError::BadRequest("Periode bulan/tahun pajak tidak valid".into()))?;
+        let next_period_start = if month == 12 {
+            NaiveDate::from_ymd_opt(year + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(year, (month + 1) as u32, 1)
+        }
+        .ok_or_else(|| AppError::BadRequest("Periode bulan/tahun pajak tidak valid".into()))?;
+
         let row = sqlx::query(
             r#"
             SELECT
@@ -174,12 +205,12 @@ impl TaxRepository for PgTaxRepository {
                 COUNT(id) AS sales_count
             FROM sales
             WHERE status = 'Realized'
-              AND CAST(EXTRACT(MONTH FROM sale_date) AS INTEGER) = $1
-              AND CAST(EXTRACT(YEAR FROM sale_date) AS INTEGER) = $2
+              AND sale_date >= $1
+              AND sale_date < $2
             "#,
         )
-        .bind(month)
-        .bind(year)
+        .bind(period_start)
+        .bind(next_period_start)
         .fetch_one(&self.pool)
         .await?;
 
@@ -187,6 +218,38 @@ impl TaxRepository for PgTaxRepository {
         let sales_count: i64 = row.get("sales_count");
 
         Ok((round_to_two_decimals(total_rev), sales_count))
+    }
+
+    async fn get_ytd_revenue_before_period(
+        &self,
+        month: i32,
+        year: i32,
+    ) -> Result<Decimal, AppError> {
+        if month <= 1 {
+            return Ok(Decimal::ZERO);
+        }
+
+        let year_start = NaiveDate::from_ymd_opt(year, 1, 1)
+            .ok_or_else(|| AppError::BadRequest("Tahun periode pajak tidak valid".into()))?;
+        let period_start = NaiveDate::from_ymd_opt(year, month as u32, 1)
+            .ok_or_else(|| AppError::BadRequest("Periode bulan/tahun pajak tidak valid".into()))?;
+
+        let row = sqlx::query(
+            r#"
+            SELECT COALESCE(SUM(total_revenue), 0.00) AS prev_rev
+            FROM sales
+            WHERE status = 'Realized'
+              AND sale_date >= $1
+              AND sale_date < $2
+            "#,
+        )
+        .bind(year_start)
+        .bind(period_start)
+        .fetch_one(&self.pool)
+        .await?;
+
+        let prev_rev: Decimal = row.get("prev_rev");
+        Ok(round_to_two_decimals(prev_rev))
     }
 
     async fn get_report_by_period(

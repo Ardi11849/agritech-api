@@ -187,6 +187,10 @@ pub fn translate_check_violation(constraint: &str, message: &str) -> String {
     } else if check("chk_purchase_headers_discount_le_sub") || check("chk_sales_discount_le_gross")
     {
         "Nilai potongan diskon tidak boleh melebihi subtotal transaksi.".to_string()
+    } else if check("chk_tax_settings_taxpayer_type") {
+        "Jenis wajib pajak tidak valid. Pilih Wajib Pajak Orang Pribadi (Individual) atau Badan Usaha (Corporate).".to_string()
+    } else if check("chk_tax_settings_threshold_non_neg") {
+        "Batas bebas pajak tahunan (PTKP Omzet) tidak boleh bernilai negatif.".to_string()
     } else {
         "Data yang dimasukkan tidak memenuhi aturan validasi bisnis sistem. Periksa kembali nilai angka dan pilihan status Anda.".to_string()
     }
@@ -361,6 +365,12 @@ mod tests {
 
         let msg = translate_check_violation("chk_sales_discount_le_gross", "");
         assert!(msg.contains("Nilai potongan diskon tidak boleh melebihi subtotal"));
+
+        let msg = translate_check_violation("chk_tax_settings_taxpayer_type", "");
+        assert!(msg.contains("Jenis wajib pajak tidak valid"));
+
+        let msg = translate_check_violation("chk_tax_settings_threshold_non_neg", "");
+        assert!(msg.contains("Batas bebas pajak tahunan (PTKP Omzet) tidak boleh bernilai negatif"));
 
         let msg = translate_check_violation("unknown_check", "");
         assert!(msg.contains("Data yang dimasukkan tidak memenuhi aturan validasi bisnis sistem"));

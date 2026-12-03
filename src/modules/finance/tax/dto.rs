@@ -33,9 +33,40 @@ impl FromStr for TaxStatus {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub enum TaxpayerType {
+    /// WP Orang Pribadi — PTKP Omzet Tahunan (default Rp 500.000.000 — UU HPP & PP 55/2022)
+    Individual,
+    /// WP Badan Usaha (CV / PT / Koperasi / Firma — tanpa batas Rp 500 Juta)
+    Corporate,
+}
+
+impl fmt::Display for TaxpayerType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TaxpayerType::Individual => write!(f, "Individual"),
+            TaxpayerType::Corporate => write!(f, "Corporate"),
+        }
+    }
+}
+
+impl FromStr for TaxpayerType {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "individual" => Ok(TaxpayerType::Individual),
+            "corporate" => Ok(TaxpayerType::Corporate),
+            _ => Err(format!("Unknown taxpayer type: {s}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub enum TaxAlertStatus {
     #[serde(rename = "PAID")]
     Paid,
+    #[serde(rename = "EXEMPT")]
+    Exempt,
     #[serde(rename = "NORMAL")]
     Normal,
     #[serde(rename = "WARNING_H7")]
@@ -50,6 +81,8 @@ pub struct TaxSettingsDto {
     pub scheme_name: String,
     pub rate: Decimal,
     pub rate_percent: Decimal,
+    pub taxpayer_type: TaxpayerType,
+    pub tax_free_threshold: Decimal,
     pub description: String,
     pub modify_at: DateTime<Utc>,
     pub modify_by: String,
@@ -64,6 +97,14 @@ pub struct TaxCurrentPeriodDto {
     pub realized_sales_count: i64,
     pub tax_rate: Decimal,
     pub tax_rate_percent: Decimal,
+    pub taxpayer_type: TaxpayerType,
+    pub tax_free_threshold: Decimal,
+    pub ytd_revenue_before_period: Decimal,
+    pub ytd_cumulative_revenue: Decimal,
+    pub taxable_revenue: Decimal,
+    pub remaining_tax_free_quota: Decimal,
+    pub threshold_usage_percent: Decimal,
+    pub is_tax_exempt: bool,
     pub estimated_tax_amount: Decimal,
     pub status: TaxStatus,
     pub deadline_date: NaiveDate,
@@ -120,5 +161,7 @@ pub struct PayTaxRequest {
 pub struct UpdateTaxSettingsRequest {
     pub scheme_name: String,
     pub rate: Decimal,
+    pub taxpayer_type: Option<TaxpayerType>,
+    pub tax_free_threshold: Option<Decimal>,
     pub description: Option<String>,
 }

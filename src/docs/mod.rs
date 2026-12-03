@@ -262,6 +262,7 @@ impl Modify for SecurityAddon {
             crate::modules::finance::hpp::dto::RHPPRealizedSaleItem,
             crate::modules::finance::hpp::dto::RHPPDetailResponse,
             crate::modules::finance::tax::dto::TaxStatus,
+            crate::modules::finance::tax::dto::TaxpayerType,
             crate::modules::finance::tax::dto::TaxAlertStatus,
             crate::modules::finance::tax::dto::TaxSettingsDto,
             crate::modules::finance::tax::dto::TaxCurrentPeriodDto,
