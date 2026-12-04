@@ -38,6 +38,11 @@ pub trait TaxRepository: Send + Sync {
         month: i32,
         year: i32,
     ) -> Result<Decimal, AppError>;
+    async fn get_monthly_realized_revenue_for_year(
+        &self,
+        year: i32,
+    ) -> Result<Vec<(i32, Decimal, i64)>, AppError>;
+    async fn get_reports_for_year(&self, year: i32) -> Result<Vec<TaxReportItem>, AppError>;
     async fn get_report_by_period(
         &self,
         month: i32,
@@ -250,6 +255,62 @@ impl TaxRepository for PgTaxRepository {
 
         let prev_rev: Decimal = row.get("prev_rev");
         Ok(round_to_two_decimals(prev_rev))
+    }
+
+    async fn get_monthly_realized_revenue_for_year(
+        &self,
+        year: i32,
+    ) -> Result<Vec<(i32, Decimal, i64)>, AppError> {
+        let year_start = NaiveDate::from_ymd_opt(year, 1, 1)
+            .ok_or_else(|| AppError::BadRequest("Tahun periode pajak tidak valid".into()))?;
+        let next_year_start = NaiveDate::from_ymd_opt(year + 1, 1, 1)
+            .ok_or_else(|| AppError::BadRequest("Tahun periode pajak tidak valid".into()))?;
+
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                CAST(EXTRACT(MONTH FROM sale_date) AS INTEGER) AS period_month,
+                COALESCE(SUM(total_revenue), 0.00) AS total_rev,
+                COUNT(id) AS sales_count
+            FROM sales
+            WHERE status = 'Realized'
+              AND sale_date >= $1
+              AND sale_date < $2
+            GROUP BY CAST(EXTRACT(MONTH FROM sale_date) AS INTEGER)
+            ORDER BY period_month ASC
+            "#,
+        )
+        .bind(year_start)
+        .bind(next_year_start)
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut result = Vec::with_capacity(rows.len());
+        for row in rows {
+            let month: i32 = row.get("period_month");
+            let total_rev: Decimal = row.get("total_rev");
+            let sales_count: i64 = row.get("sales_count");
+            result.push((month, round_to_two_decimals(total_rev), sales_count));
+        }
+        Ok(result)
+    }
+
+    async fn get_reports_for_year(&self, year: i32) -> Result<Vec<TaxReportItem>, AppError> {
+        let rows = sqlx::query(
+            r#"
+            SELECT
+                id, period_month, period_year, total_revenue, tax_rate, tax_amount,
+                status, payment_date, billing_code, notes, created_at, created_by, modify_at, modify_by
+            FROM tax_reports
+            WHERE period_year = $1
+            ORDER BY period_month ASC
+            "#,
+        )
+        .bind(year)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows.iter().map(|r| self.row_to_tax_report(r)).collect())
     }
 
     async fn get_report_by_period(

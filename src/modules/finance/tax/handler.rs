@@ -8,8 +8,8 @@ use crate::common::response::ApiResponse;
 use crate::middleware::auth::AuthUser;
 #[allow(unused_imports)]
 use crate::modules::finance::tax::dto::{
-    PayTaxRequest, TaxDashboardData, TaxDashboardQuery, TaxReportItem, TaxSettingsDto,
-    UpdateTaxSettingsRequest,
+    PayTaxRequest, TaxAnnualRecapQuery, TaxAnnualRecapResponse, TaxDashboardData,
+    TaxDashboardQuery, TaxReportItem, TaxSettingsDto, UpdateTaxSettingsRequest,
 };
 use crate::AppState;
 
@@ -34,6 +34,33 @@ pub async fn get_tax_dashboard(
     let res = state.tax_service.get_dashboard(&query).await?;
     let (status, body) =
         ApiResponse::success(StatusCode::OK, "Successfully retrieved tax dashboard", res);
+    Ok((status, body))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/finance/tax/annual-recap",
+    tag = "Finance / Tax",
+    security(("BearerAuth" = [])),
+    params(TaxAnnualRecapQuery),
+    responses(
+        (status = 200, description = "Rekapitulasi omzet dan PPh Final tahunan 12 bulan siap SPT (alias: /api/v1/tax/annual-recap)", body = ApiResponse<TaxAnnualRecapResponse>),
+        (status = 400, description = "Bad Request", body = ApiResponse<()>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<()>),
+        (status = 403, description = "Forbidden", body = ApiResponse<()>)
+    )
+)]
+pub async fn get_tax_annual_recap(
+    State(state): State<AppState>,
+    _auth: AuthUser,
+    Query(query): Query<TaxAnnualRecapQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let res = state.tax_service.get_annual_recap(&query).await?;
+    let (status, body) = ApiResponse::success(
+        StatusCode::OK,
+        "Successfully retrieved annual tax recap",
+        res,
+    );
     Ok((status, body))
 }
 

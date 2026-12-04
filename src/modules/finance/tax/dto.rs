@@ -165,3 +165,46 @@ pub struct UpdateTaxSettingsRequest {
     pub tax_free_threshold: Option<Decimal>,
     pub description: Option<String>,
 }
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct TaxAnnualRecapQuery {
+    /// Tahun pajak (2000..=2100). Default: tahun WIB saat ini.
+    pub year: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct TaxAnnualMonthRow {
+    pub month: i32,
+    pub month_name: String,
+    pub realized_sales_count: i64,
+    pub gross_revenue: Decimal,
+    pub cumulative_ytd_revenue: Decimal,
+    pub taxable_revenue: Decimal,
+    pub tax_amount: Decimal,
+    pub status: TaxStatus,
+    pub is_tax_exempt: bool,
+    pub billing_code: String,
+    pub payment_date: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct TaxAnnualTotals {
+    pub total_sales_count: i64,
+    pub total_gross_revenue: Decimal,
+    pub total_taxable_revenue: Decimal,
+    pub total_tax_payable: Decimal,
+    pub total_tax_paid: Decimal,
+    pub total_tax_unpaid: Decimal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct TaxAnnualRecapResponse {
+    pub year: i32,
+    pub taxpayer_type: TaxpayerType,
+    pub scheme_name: String,
+    pub tax_rate: Decimal,
+    pub tax_rate_percent: Decimal,
+    pub tax_free_threshold: Decimal,
+    pub months: Vec<TaxAnnualMonthRow>,
+    pub totals: TaxAnnualTotals,
+}

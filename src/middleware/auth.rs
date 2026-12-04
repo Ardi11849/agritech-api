@@ -115,6 +115,9 @@ pub fn resolve_target_module_path(path: &str) -> Result<(&'static str, &'static 
         _ if path.starts_with("/api/v1/masters/customers") => {
             Ok(("/masters/customers", "/masters/customers"))
         }
+        _ if path.starts_with("/api/v1/masters/company-profile") => {
+            Ok(("/masters/company", "/masters/company"))
+        }
         _ if path.starts_with("/api/v1/masters/users")
             || path.starts_with("/api/v1/users")
             || path.starts_with("/api/v1/auth/register") =>
@@ -185,14 +188,17 @@ pub fn is_path_exempt(path: &str, method: &axum::http::Method, own_role_id: &str
         trimmed_path == "/api/v1/users/profile" || trimmed_path == "/api/v1/masters/users/profile";
     let is_own_password_path = trimmed_path == "/api/v1/users/profile/password"
         || trimmed_path == "/api/v1/masters/users/profile/password";
+    let is_company_profile_path = trimmed_path == "/api/v1/masters/company-profile";
 
     if *method == axum::http::Method::GET {
         is_own_profile_path
+            || is_company_profile_path
             || trimmed_path == own_role_path
             || trimmed_path == own_masters_role_path
             || trimmed_path == own_perm_path
             || trimmed_path == own_masters_perm_path
     } else if *method == axum::http::Method::PUT {
+        // PUT /api/v1/masters/company-profile TIDAK exempt -> wajib lolos RBAC can_update /masters/company
         is_own_profile_path || is_own_password_path
     } else {
         false
@@ -604,6 +610,10 @@ mod tests {
             ("/reports/ai-audit", "/ai-audit")
         );
 
+        assert_eq!(
+            resolve_target_module_path("/api/v1/masters/company-profile").unwrap(),
+            ("/masters/company", "/masters/company")
+        );
         // Fail-closed on unmapped paths
         assert!(resolve_target_module_path("/api/v1/unknown-endpoint").is_err());
         assert!(resolve_target_module_path("/").is_err());
@@ -645,6 +655,16 @@ mod tests {
         assert!(is_path_exempt(
             "/api/v1/masters/users/profile/password",
             &put,
+            own_role
+        ));
+        assert!(is_path_exempt(
+            "/api/v1/masters/company-profile",
+            &get,
+            own_role
+        ));
+        assert!(is_path_exempt(
+            "/api/v1/masters/company-profile/",
+            &get,
             own_role
         ));
         assert!(is_path_exempt("/api/v1/roles/role-abc", &get, own_role));
@@ -719,6 +739,21 @@ mod tests {
         assert!(!is_path_exempt(
             "/api/v1/masters/roles/role-abc",
             &put,
+            own_role
+        ));
+        assert!(!is_path_exempt(
+            "/api/v1/masters/company-profile",
+            &put,
+            own_role
+        ));
+        assert!(!is_path_exempt(
+            "/api/v1/masters/company-profile",
+            &post,
+            own_role
+        ));
+        assert!(!is_path_exempt(
+            "/api/v1/masters/company-profile",
+            &delete,
             own_role
         ));
         assert!(!is_path_exempt("/api/v1/users", &get, own_role));

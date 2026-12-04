@@ -30,6 +30,10 @@ use crate::modules::health::repository::PgHealthRepository;
 use crate::modules::health::service::{HealthService, HealthServiceImpl};
 use crate::modules::inventory::repository::PgInventoryRepository;
 use crate::modules::inventory::service::{InventoryService, InventoryServiceImpl};
+use crate::modules::masters::company_profile::repository::PgCompanyProfileRepository;
+use crate::modules::masters::company_profile::service::{
+    CompanyProfileService, CompanyProfileServiceImpl,
+};
 use crate::modules::masters::customers::repository::PgCustomerRepository;
 use crate::modules::masters::customers::service::{CustomerService, CustomerServiceImpl};
 use crate::modules::masters::installations::repository::PgInstallationRepository;
@@ -86,6 +90,7 @@ pub struct AppState {
     pub item_service: Arc<dyn ItemService>,
     pub supplier_service: Arc<dyn SupplierService>,
     pub customer_service: Arc<dyn CustomerService>,
+    pub company_profile_service: Arc<dyn CompanyProfileService>,
     pub inventory_service: Arc<dyn InventoryService>,
     pub session_service: Arc<dyn SessionService>,
     pub daily_reading_service: Arc<dyn DailyReadingService>,
@@ -166,6 +171,9 @@ pub fn build_app_state(pool: PgPool, config: AppConfig) -> AppState {
     let customer_repo = Arc::new(PgCustomerRepository::new(pool.clone()));
     let customer_service = Arc::new(CustomerServiceImpl::new(customer_repo));
 
+    let company_profile_repo = Arc::new(PgCompanyProfileRepository::new(pool.clone()));
+    let company_profile_service = Arc::new(CompanyProfileServiceImpl::new(company_profile_repo));
+
     let inventory_repo = Arc::new(PgInventoryRepository::new(pool.clone()));
     let inventory_service = Arc::new(InventoryServiceImpl::new(inventory_repo));
 
@@ -226,6 +234,7 @@ pub fn build_app_state(pool: PgPool, config: AppConfig) -> AppState {
         item_service,
         supplier_service,
         customer_service,
+        company_profile_service,
         inventory_service,
         session_service,
         daily_reading_service,

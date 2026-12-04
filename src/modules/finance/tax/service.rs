@@ -1,14 +1,16 @@
 use async_trait::async_trait;
 use chrono::{Datelike, NaiveDate};
 use rust_decimal::Decimal;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::common::error::AppError;
 use crate::common::precision::round_to_two_decimals;
 use crate::common::time::today_wib;
 use crate::modules::finance::tax::dto::{
-    PayTaxRequest, TaxAlertStatus, TaxCurrentPeriodDto, TaxDashboardData, TaxDashboardQuery,
-    TaxReportItem, TaxSettingsDto, TaxStatus, TaxpayerType, UpdateTaxSettingsRequest,
+    PayTaxRequest, TaxAlertStatus, TaxAnnualMonthRow, TaxAnnualRecapQuery, TaxAnnualRecapResponse,
+    TaxAnnualTotals, TaxCurrentPeriodDto, TaxDashboardData, TaxDashboardQuery, TaxReportItem,
+    TaxSettingsDto, TaxStatus, TaxpayerType, UpdateTaxSettingsRequest,
 };
 use crate::modules::finance::tax::repository::{ResolvedTaxSettingsUpdate, TaxRepository};
 
@@ -143,9 +145,160 @@ pub fn evaluate_tax_alert(
     (days_remaining, alert_status)
 }
 
+/// Nama bulan Bahasa Indonesia untuk rekapitulasi SPT tahunan (1..=12)
+pub const MONTH_NAMES_ID: [&str; 12] = [
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+];
+
+/// Menghitung rekapitulasi penuh 12 bulan (Januari..Desember) untuk lampiran SPT Tahunan UMKM
+/// secara deterministik berbasis rust_decimal::Decimal dengan menjaga imutabilitas snapshot bulan Paid.
+pub fn calculate_annual_tax_recap(
+    year: i32,
+    settings: &TaxSettingsDto,
+    monthly_sales: &[(i32, Decimal, i64)],
+    reports: &[TaxReportItem],
+) -> TaxAnnualRecapResponse {
+    let sales_map: HashMap<i32, (Decimal, i64)> = monthly_sales
+        .iter()
+        .map(|(m, rev, cnt)| (*m, (*rev, *cnt)))
+        .collect();
+    let reports_map: HashMap<i32, &TaxReportItem> =
+        reports.iter().map(|r| (r.period_month, r)).collect();
+
+    let effective_threshold = match settings.taxpayer_type {
+        TaxpayerType::Individual => {
+            round_to_two_decimals(settings.tax_free_threshold.max(Decimal::ZERO))
+        }
+        TaxpayerType::Corporate => Decimal::ZERO,
+    };
+
+    let mut running_ytd = Decimal::ZERO;
+    let mut months = Vec::with_capacity(12);
+    let mut total_sales_count: i64 = 0;
+    let mut total_gross_revenue = Decimal::ZERO;
+    let mut total_taxable_revenue = Decimal::ZERO;
+    let mut total_tax_payable = Decimal::ZERO;
+    let mut total_tax_paid = Decimal::ZERO;
+    let mut total_tax_unpaid = Decimal::ZERO;
+
+    for (idx, month_name) in MONTH_NAMES_ID.iter().enumerate() {
+        let month = (idx + 1) as i32;
+        let (live_rev, sales_count) = sales_map.get(&month).copied().unwrap_or((Decimal::ZERO, 0));
+        let existing_paid = reports_map
+            .get(&month)
+            .copied()
+            .filter(|r| r.status == TaxStatus::Paid);
+
+        let (
+            gross_revenue,
+            cumulative_ytd_revenue,
+            taxable_revenue,
+            tax_amount,
+            status,
+            is_tax_exempt,
+            billing_code,
+            payment_date,
+        ) = if let Some(rep) = existing_paid {
+            let gross = round_to_two_decimals(rep.total_revenue);
+            let tax_amt = round_to_two_decimals(rep.tax_amount);
+            let calc = calculate_period_tax(
+                running_ytd,
+                gross,
+                settings.taxpayer_type,
+                settings.tax_free_threshold,
+                rep.tax_rate,
+            );
+            total_tax_paid = round_to_two_decimals(total_tax_paid + tax_amt);
+            (
+                gross,
+                calc.ytd_cumulative_revenue,
+                calc.taxable_revenue,
+                tax_amt,
+                TaxStatus::Paid,
+                false,
+                rep.billing_code.clone(),
+                rep.payment_date,
+            )
+        } else {
+            let gross = round_to_two_decimals(live_rev);
+            let calc = calculate_period_tax(
+                running_ytd,
+                gross,
+                settings.taxpayer_type,
+                settings.tax_free_threshold,
+                settings.rate,
+            );
+            total_tax_unpaid = round_to_two_decimals(total_tax_unpaid + calc.estimated_tax_amount);
+            (
+                gross,
+                calc.ytd_cumulative_revenue,
+                calc.taxable_revenue,
+                calc.estimated_tax_amount,
+                TaxStatus::Unpaid,
+                calc.is_under_threshold_exempt,
+                "".to_string(),
+                None,
+            )
+        };
+
+        running_ytd = cumulative_ytd_revenue;
+        total_sales_count += sales_count;
+        total_gross_revenue = round_to_two_decimals(total_gross_revenue + gross_revenue);
+        total_taxable_revenue = round_to_two_decimals(total_taxable_revenue + taxable_revenue);
+        total_tax_payable = round_to_two_decimals(total_tax_payable + tax_amount);
+
+        months.push(TaxAnnualMonthRow {
+            month,
+            month_name: (*month_name).to_string(),
+            realized_sales_count: sales_count,
+            gross_revenue,
+            cumulative_ytd_revenue,
+            taxable_revenue,
+            tax_amount,
+            status,
+            is_tax_exempt,
+            billing_code,
+            payment_date,
+        });
+    }
+
+    TaxAnnualRecapResponse {
+        year,
+        taxpayer_type: settings.taxpayer_type,
+        scheme_name: settings.scheme_name.clone(),
+        tax_rate: settings.rate,
+        tax_rate_percent: settings.rate_percent,
+        tax_free_threshold: effective_threshold,
+        months,
+        totals: TaxAnnualTotals {
+            total_sales_count,
+            total_gross_revenue,
+            total_taxable_revenue,
+            total_tax_payable,
+            total_tax_paid,
+            total_tax_unpaid,
+        },
+    }
+}
+
 #[async_trait]
 pub trait TaxService: Send + Sync {
     async fn get_dashboard(&self, query: &TaxDashboardQuery) -> Result<TaxDashboardData, AppError>;
+    async fn get_annual_recap(
+        &self,
+        query: &TaxAnnualRecapQuery,
+    ) -> Result<TaxAnnualRecapResponse, AppError>;
     async fn pay_tax(&self, req: PayTaxRequest, actor: &str) -> Result<TaxReportItem, AppError>;
     async fn update_settings(
         &self,
@@ -283,6 +436,32 @@ impl TaxService for TaxServiceImpl {
             current_period,
             tax_history,
         })
+    }
+
+    async fn get_annual_recap(
+        &self,
+        query: &TaxAnnualRecapQuery,
+    ) -> Result<TaxAnnualRecapResponse, AppError> {
+        let year = query.year.unwrap_or_else(|| today_wib().year());
+        if !(2000..=2100).contains(&year) {
+            return Err(AppError::BadRequest(
+                "Tahun periode pajak harus berada di antara 2000 dan 2100".into(),
+            ));
+        }
+
+        let settings = self.repo.get_settings().await?;
+        let monthly_sales = self
+            .repo
+            .get_monthly_realized_revenue_for_year(year)
+            .await?;
+        let reports = self.repo.get_reports_for_year(year).await?;
+
+        Ok(calculate_annual_tax_recap(
+            year,
+            &settings,
+            &monthly_sales,
+            &reports,
+        ))
     }
 
     async fn pay_tax(&self, req: PayTaxRequest, actor: &str) -> Result<TaxReportItem, AppError> {
@@ -738,6 +917,17 @@ pub mod tests {
             Ok(self.ytd_before)
         }
 
+        async fn get_monthly_realized_revenue_for_year(
+            &self,
+            _year: i32,
+        ) -> Result<Vec<(i32, Decimal, i64)>, AppError> {
+            Ok(vec![])
+        }
+
+        async fn get_reports_for_year(&self, _year: i32) -> Result<Vec<TaxReportItem>, AppError> {
+            Ok(vec![])
+        }
+
         async fn get_report_by_period(
             &self,
             _month: i32,
@@ -900,5 +1090,158 @@ pub mod tests {
             )
             .await;
         assert!(matches!(err, Err(AppError::BadRequest(_))));
+    }
+
+    #[test]
+    fn test_annual_recap_individual_12_month_crossover_and_paid_snapshot() {
+        let now = Utc::now();
+        let settings = TaxSettingsDto {
+            id: "tax_cfg_default".into(),
+            scheme_name: "PPh Final UMKM (UU HPP & PP 55/2022)".into(),
+            rate: d("0.0050"),
+            rate_percent: d("0.50"),
+            taxpayer_type: TaxpayerType::Individual,
+            tax_free_threshold: DEFAULT_INDIVIDUAL_TAX_FREE_THRESHOLD,
+            description: "".into(),
+            modify_at: now,
+            modify_by: "system".into(),
+        };
+
+        // Jan..Oct = 48.000.000 x 10 = 480.000.000 (all under 500M -> EXEMPT)
+        // Nov = 50.000.000 (Paid snapshot: DPP 30.000.000, tax 150.000, NTPN-NOV)
+        // Dec = 40.000.000 (Unpaid: DPP 40.000.000, tax 200.000)
+        let mut monthly_sales: Vec<(i32, Decimal, i64)> =
+            (1..=10).map(|m| (m, d("48000000.00"), 2)).collect();
+        monthly_sales.push((11, d("50000000.00"), 3));
+        monthly_sales.push((12, d("40000000.00"), 4));
+
+        let reports = vec![TaxReportItem {
+            id: "tax_nov".into(),
+            period_month: 11,
+            period_year: 2026,
+            total_revenue: d("50000000.00"),
+            tax_rate: d("0.0050"),
+            tax_rate_percent: d("0.50"),
+            tax_amount: d("150000.00"),
+            status: TaxStatus::Paid,
+            payment_date: Some(now),
+            billing_code: "NTPN-NOV".into(),
+            notes: "".into(),
+            created_at: now,
+            created_by: "admin".into(),
+            modify_at: now,
+            modify_by: "admin".into(),
+        }];
+
+        let recap = calculate_annual_tax_recap(2026, &settings, &monthly_sales, &reports);
+        assert_eq!(recap.months.len(), 12);
+
+        // Jan..Oct exempt
+        for row in recap.months.iter().take(10) {
+            assert!(row.is_tax_exempt);
+            assert_eq!(row.taxable_revenue, d("0.00"));
+            assert_eq!(row.tax_amount, d("0.00"));
+        }
+
+        // Nov crossover + Paid
+        let nov = &recap.months[10];
+        assert_eq!(nov.month, 11);
+        assert_eq!(nov.month_name, "November");
+        assert_eq!(nov.cumulative_ytd_revenue, d("530000000.00"));
+        assert_eq!(nov.taxable_revenue, d("30000000.00"));
+        assert_eq!(nov.tax_amount, d("150000.00"));
+        assert_eq!(nov.status, TaxStatus::Paid);
+        assert!(!nov.is_tax_exempt);
+        assert_eq!(nov.billing_code, "NTPN-NOV");
+
+        // Dec post-threshold Unpaid
+        let dec = &recap.months[11];
+        assert_eq!(dec.month, 12);
+        assert_eq!(dec.cumulative_ytd_revenue, d("570000000.00"));
+        assert_eq!(dec.taxable_revenue, d("40000000.00"));
+        assert_eq!(dec.tax_amount, d("200000.00"));
+        assert_eq!(dec.status, TaxStatus::Unpaid);
+        assert!(!dec.is_tax_exempt);
+
+        // Totals & invariants
+        assert_eq!(recap.totals.total_sales_count, 27);
+        assert_eq!(recap.totals.total_gross_revenue, d("570000000.00"));
+        assert_eq!(recap.totals.total_taxable_revenue, d("70000000.00"));
+        assert_eq!(recap.totals.total_tax_payable, d("350000.00"));
+        assert_eq!(recap.totals.total_tax_paid, d("150000.00"));
+        assert_eq!(recap.totals.total_tax_unpaid, d("200000.00"));
+        assert_eq!(
+            recap.totals.total_tax_payable,
+            recap.totals.total_tax_paid + recap.totals.total_tax_unpaid
+        );
+        assert_eq!(
+            recap.months[11].cumulative_ytd_revenue,
+            recap.totals.total_gross_revenue
+        );
+    }
+
+    #[test]
+    fn test_annual_recap_corporate_and_empty_year() {
+        let now = Utc::now();
+        let corp_settings = TaxSettingsDto {
+            id: "tax_cfg_default".into(),
+            scheme_name: "PPh Final UMKM Badan".into(),
+            rate: d("0.0050"),
+            rate_percent: d("0.50"),
+            taxpayer_type: TaxpayerType::Corporate,
+            tax_free_threshold: d("0.00"),
+            description: "".into(),
+            modify_at: now,
+            modify_by: "system".into(),
+        };
+
+        // Corporate: Rp 15.000 in January -> taxed immediately Rp 75.00
+        let recap = calculate_annual_tax_recap(2026, &corp_settings, &[(1, d("15000.00"), 1)], &[]);
+        assert_eq!(recap.tax_free_threshold, d("0.00"));
+        assert_eq!(recap.months.len(), 12);
+        assert_eq!(recap.months[0].taxable_revenue, d("15000.00"));
+        assert_eq!(recap.months[0].tax_amount, d("75.00"));
+        assert!(!recap.months[0].is_tax_exempt);
+        assert_eq!(recap.totals.total_tax_payable, d("75.00"));
+
+        // Empty year (0 sales) still returns 12 rows with 0.00 totals
+        let empty = calculate_annual_tax_recap(2025, &corp_settings, &[], &[]);
+        assert_eq!(empty.months.len(), 12);
+        assert_eq!(empty.totals.total_sales_count, 0);
+        assert_eq!(empty.totals.total_gross_revenue, d("0.00"));
+        assert_eq!(empty.totals.total_tax_payable, d("0.00"));
+    }
+
+    #[tokio::test]
+    async fn test_annual_recap_invalid_year_rejected() {
+        let repo = Arc::new(InMemoryTaxRepo {
+            settings: Mutex::new(TaxSettingsDto {
+                id: "tax_cfg_default".into(),
+                scheme_name: "PPh Final UMKM".into(),
+                rate: d("0.0050"),
+                rate_percent: d("0.50"),
+                taxpayer_type: TaxpayerType::Individual,
+                tax_free_threshold: DEFAULT_INDIVIDUAL_TAX_FREE_THRESHOLD,
+                description: "".into(),
+                modify_at: Utc::now(),
+                modify_by: "system".into(),
+            }),
+            month_revenue: d("0.00"),
+            ytd_before: d("0.00"),
+            existing_report: None,
+            last_payment: Mutex::new(None),
+        });
+        let svc = TaxServiceImpl::new(repo);
+
+        assert!(matches!(
+            svc.get_annual_recap(&TaxAnnualRecapQuery { year: Some(1999) })
+                .await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            svc.get_annual_recap(&TaxAnnualRecapQuery { year: Some(2101) })
+                .await,
+            Err(AppError::BadRequest(_))
+        ));
     }
 }

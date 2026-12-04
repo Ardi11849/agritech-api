@@ -1,3 +1,4 @@
+pub mod company_profile;
 pub mod customers;
 pub mod installations;
 pub mod item_categories;
@@ -27,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .nest("/items", items::router())
         .nest("/suppliers", suppliers::router())
         .nest("/customers", customers::router())
+        .nest("/company-profile", company_profile::router())
         .nest("/users", users::router())
         .nest("/roles", roles::router())
         .nest("/system-modules", system_modules::router())

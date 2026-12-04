@@ -1013,6 +1013,98 @@ impl agritech_api::modules::finance::tax::service::TaxService for MockTax {
     async fn delete_report(&self, _id: &str) -> Result<(), AppError> {
         unreachable!()
     }
+    async fn get_annual_recap(
+        &self,
+        query: &agritech_api::modules::finance::tax::dto::TaxAnnualRecapQuery,
+    ) -> Result<agritech_api::modules::finance::tax::dto::TaxAnnualRecapResponse, AppError> {
+        let now = chrono::Utc::now();
+        let settings = agritech_api::modules::finance::tax::dto::TaxSettingsDto {
+            id: "tax_cfg_default".into(),
+            scheme_name: "PPh Final UMKM".into(),
+            rate: rust_decimal::Decimal::from_str("0.0050").unwrap(),
+            rate_percent: rust_decimal::Decimal::from_str("0.50").unwrap(),
+            taxpayer_type: agritech_api::modules::finance::tax::dto::TaxpayerType::Individual,
+            tax_free_threshold: rust_decimal::Decimal::from_str("500000000.00").unwrap(),
+            description: "Test".into(),
+            modify_at: now,
+            modify_by: "system".into(),
+        };
+        Ok(
+            agritech_api::modules::finance::tax::service::calculate_annual_tax_recap(
+                query.year.unwrap_or(2026),
+                &settings,
+                &[],
+                &[],
+            ),
+        )
+    }
+}
+
+struct MockCompanyProfile;
+#[async_trait]
+impl agritech_api::modules::masters::company_profile::service::CompanyProfileService
+    for MockCompanyProfile
+{
+    async fn get_profile(
+        &self,
+    ) -> Result<
+        agritech_api::modules::masters::company_profile::dto::CompanyProfileResponse,
+        AppError,
+    > {
+        let now = chrono::Utc::now();
+        Ok(
+            agritech_api::modules::masters::company_profile::dto::CompanyProfileResponse {
+                id: "company_default".into(),
+                business_name: "AgriTech Smart Farm".into(),
+                owner_name: "Ardi Pratama".into(),
+                tagline: "Precision Aeroponic & Hydroponic Produce".into(),
+                address: "Lembang, Bandung Barat".into(),
+                phone: "08123456789".into(),
+                email: "hi@agritech.id".into(),
+                nib: "".into(),
+                npwp: "".into(),
+                bank_name: "Bank BCA".into(),
+                bank_account_number: "1234567890".into(),
+                bank_account_holder: "Ardi Pratama".into(),
+                invoice_footer_note: "Terima kasih.".into(),
+                created_at: now,
+                created_by: "system".into(),
+                modify_at: now,
+                modify_by: "system".into(),
+            },
+        )
+    }
+    async fn update_profile(
+        &self,
+        req: agritech_api::modules::masters::company_profile::dto::UpdateCompanyProfileRequest,
+        actor: &str,
+    ) -> Result<
+        agritech_api::modules::masters::company_profile::dto::CompanyProfileResponse,
+        AppError,
+    > {
+        let now = chrono::Utc::now();
+        Ok(
+            agritech_api::modules::masters::company_profile::dto::CompanyProfileResponse {
+                id: "company_default".into(),
+                business_name: req.business_name,
+                owner_name: req.owner_name.unwrap_or_default(),
+                tagline: req.tagline.unwrap_or_default(),
+                address: req.address.unwrap_or_default(),
+                phone: req.phone.unwrap_or_default(),
+                email: req.email.unwrap_or_default(),
+                nib: req.nib.unwrap_or_default(),
+                npwp: req.npwp.unwrap_or_default(),
+                bank_name: req.bank_name.unwrap_or_default(),
+                bank_account_number: req.bank_account_number.unwrap_or_default(),
+                bank_account_holder: req.bank_account_holder.unwrap_or_default(),
+                invoice_footer_note: req.invoice_footer_note.unwrap_or_default(),
+                created_at: now,
+                created_by: "system".into(),
+                modify_at: now,
+                modify_by: actor.to_string(),
+            },
+        )
+    }
 }
 
 struct MockSummary;
@@ -1101,6 +1193,7 @@ fn build_test_state() -> AppState {
         item_service: Arc::new(MockItem),
         supplier_service: Arc::new(MockSupplier),
         customer_service: Arc::new(MockCustomer),
+        company_profile_service: Arc::new(MockCompanyProfile),
         inventory_service: Arc::new(MockInventory),
         session_service: Arc::new(MockSession),
         daily_reading_service: Arc::new(MockDailyReading),
@@ -1940,6 +2033,7 @@ async fn test_integration_rbac_exempt_routes_allowed_for_unauthorized_role() {
     let exempt_endpoints = vec![
         "/api/v1/users/profile",
         "/api/v1/masters/users/profile",
+        "/api/v1/masters/company-profile",
         "/api/v1/roles/forbidden_role",
         "/api/v1/masters/roles/forbidden_role",
         "/api/v1/roles/rolePermissions/role/forbidden_role",
@@ -2012,10 +2106,11 @@ async fn test_integration_rbac_exempt_routes_allowed_for_unauthorized_role() {
         );
     }
 
-    // Anti-IDOR: PUT /api/v1/users/usr_victim must remain 403 Forbidden for unauthorized role
+    // Anti-IDOR: PUT /api/v1/users/usr_victim & PUT /api/v1/masters/company-profile must remain 403 Forbidden for unauthorized role
     for uri in [
         "/api/v1/users/usr_victim",
         "/api/v1/masters/users/usr_victim",
+        "/api/v1/masters/company-profile",
     ] {
         let app = create_app(state.clone());
         let req = Request::builder()

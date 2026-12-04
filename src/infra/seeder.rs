@@ -196,6 +196,12 @@ pub async fn seed_database(pool: &PgPool) -> Result<(), AppError> {
             "/masters/customers",
             "LuUserCheck",
         ),
+        (
+            &group_master_data_id,
+            "Identitas Usaha",
+            "/masters/company",
+            "LuBuilding2",
+        ),
         (&group_plan_id, "SOP Kebun", "/plan/sop", "LuBookOpen"),
         (&group_plan_id, "Tugas & Kanban", "/plan/tasks", "LuKanban"),
         (
