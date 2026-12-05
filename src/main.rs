@@ -1,5 +1,6 @@
 use sqlx::postgres::PgPoolOptions;
 use std::net::SocketAddr;
+use std::time::Duration;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use agritech_api::config::AppConfig;
@@ -19,8 +20,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!("Starting agritech-api on port {}", config.port);
 
     let connect_options = config.pg_connect_options()?;
+    tracing::info!(
+        "Initializing PostgreSQL pool (max_connections={}, min_connections={}, idle_timeout={}s)",
+        config.db_max_connections,
+        config.db_min_connections,
+        config.db_idle_timeout_secs
+    );
     let pool = PgPoolOptions::new()
-        .max_connections(20)
+        .max_connections(config.db_max_connections)
+        .min_connections(config.db_min_connections)
+        .idle_timeout(Duration::from_secs(config.db_idle_timeout_secs))
+        .max_lifetime(Duration::from_secs(config.db_max_lifetime_secs))
+        .acquire_timeout(Duration::from_secs(config.db_acquire_timeout_secs))
         .connect_with(connect_options)
         .await?;
 

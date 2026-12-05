@@ -12,6 +12,11 @@ pub struct AppConfig {
     pub db_pass: String,
     pub db_name: String,
     pub database_url: String,
+    pub db_max_connections: u32,
+    pub db_min_connections: u32,
+    pub db_idle_timeout_secs: u64,
+    pub db_max_lifetime_secs: u64,
+    pub db_acquire_timeout_secs: u64,
     pub jwt_secret: String,
     pub jwt_expiration_hours: i64,
     pub env: String,
@@ -49,6 +54,33 @@ impl AppConfig {
             format!("postgres://{encoded_user}:{encoded_pass}@{host}:{db_port}/{db_name}")
         });
 
+        let db_max_connections = env::var("DB_MAX_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .map(|v| v.max(1))
+            .unwrap_or(5);
+
+        let db_min_connections = env::var("DB_MIN_CONNECTIONS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0)
+            .min(db_max_connections);
+
+        let db_idle_timeout_secs = env::var("DB_IDLE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(60);
+
+        let db_max_lifetime_secs = env::var("DB_MAX_LIFETIME_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(1800);
+
+        let db_acquire_timeout_secs = env::var("DB_ACQUIRE_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(15);
+
         let jwt_secret = env::var("JWT_SECRET")
             .unwrap_or_else(|_| "default_secret_key_change_in_production".to_string());
 
@@ -71,6 +103,11 @@ impl AppConfig {
             db_pass,
             db_name,
             database_url,
+            db_max_connections,
+            db_min_connections,
+            db_idle_timeout_secs,
+            db_max_lifetime_secs,
+            db_acquire_timeout_secs,
             jwt_secret,
             jwt_expiration_hours,
             env,
@@ -79,18 +116,27 @@ impl AppConfig {
     }
 
     pub fn pg_connect_options(&self) -> Result<PgConnectOptions, AppError> {
-        if let Ok(raw_url) = env::var("DATABASE_URL") {
+        let mut options = if let Ok(raw_url) = env::var("DATABASE_URL") {
             raw_url
                 .parse::<PgConnectOptions>()
-                .map_err(|e| AppError::Database(format!("Invalid DATABASE_URL: {e}")))
+                .map_err(|e| AppError::Database(format!("Invalid DATABASE_URL: {e}")))?
         } else {
-            Ok(PgConnectOptions::new()
+            PgConnectOptions::new()
                 .host(&self.host)
                 .port(self.db_port)
                 .username(&self.db_user)
                 .password(&self.db_pass)
                 .database(&self.db_name)
-                .ssl_mode(PgSslMode::Prefer))
+                .ssl_mode(PgSslMode::Prefer)
+        };
+
+        let disable_stmt_cache = env::var("DB_DISABLE_STATEMENT_CACHE")
+            .map(|v| v.eq_ignore_ascii_case("true") || v == "1")
+            .unwrap_or(false);
+        if disable_stmt_cache || options.get_port() == 6543 {
+            options = options.statement_cache_capacity(0);
         }
+
+        Ok(options)
     }
 }
