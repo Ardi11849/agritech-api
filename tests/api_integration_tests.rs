@@ -859,6 +859,38 @@ impl agritech_api::modules::finance::purchases::service::PurchaseService for Moc
     ) -> Result<agritech_api::modules::finance::purchases::dto::PurchaseResponse, AppError> {
         unreachable!()
     }
+    async fn update_purchase(
+        &self,
+        id: &str,
+        req: agritech_api::modules::finance::purchases::dto::UpdatePurchaseRequest,
+        actor: &str,
+    ) -> Result<agritech_api::modules::finance::purchases::dto::PurchaseResponse, AppError> {
+        let now = chrono::Utc::now();
+        Ok(
+            agritech_api::modules::finance::purchases::dto::PurchaseResponse {
+                id: id.to_string(),
+                invoice_number: "PRC-20261205-001".to_string(),
+                transaction_date: req
+                    .transaction_date
+                    .unwrap_or_else(|| chrono::NaiveDate::from_ymd_opt(2026, 12, 5).unwrap()),
+                supplier_id: req.supplier_id,
+                supplier_name: req.supplier_name.unwrap_or_default(),
+                location_id: req.location_id,
+                location_name: "Greenhouse 01".to_string(),
+                subtotal_amount: rust_decimal::Decimal::ZERO,
+                global_discount: req.global_discount.unwrap_or(rust_decimal::Decimal::ZERO),
+                global_shipping: req.global_shipping.unwrap_or(rust_decimal::Decimal::ZERO),
+                total_amount: rust_decimal::Decimal::ZERO,
+                item_count: req.items.len() as i32,
+                notes: req.notes.unwrap_or_default(),
+                items: vec![],
+                created_at: now,
+                created_by: "admin".to_string(),
+                modify_at: now,
+                modify_by: actor.to_string(),
+            },
+        )
+    }
     async fn delete_purchase(&self, _id: &str, _actor: &str) -> Result<(), AppError> {
         unreachable!()
     }
@@ -2116,6 +2148,8 @@ async fn test_integration_rbac_exempt_routes_allowed_for_unauthorized_role() {
         "/api/v1/users/usr_victim",
         "/api/v1/masters/users/usr_victim",
         "/api/v1/masters/company-profile",
+        "/api/v1/finance/purchases/prc_mock",
+        "/api/v1/purchases/prc_mock",
     ] {
         let app = create_app(state.clone());
         let req = Request::builder()

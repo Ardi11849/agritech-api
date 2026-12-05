@@ -129,6 +129,7 @@ impl Modify for SecurityAddon {
         crate::modules::finance::purchases::handler::get_purchases,
         crate::modules::finance::purchases::handler::get_purchase,
         crate::modules::finance::purchases::handler::create_purchase,
+        crate::modules::finance::purchases::handler::update_purchase,
         crate::modules::finance::purchases::handler::delete_purchase,
         crate::modules::finance::sales::handler::get_sales,
         crate::modules::finance::sales::handler::get_sale,

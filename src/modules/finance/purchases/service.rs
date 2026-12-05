@@ -10,6 +10,7 @@ use crate::common::time::today_wib;
 use crate::modules::finance::purchases::dto::{
     AllocationType, CreatePurchaseRequest, PurchaseDistributionResult, PurchaseItemCalcInput,
     PurchaseItemDistribution, PurchaseListResponse, PurchaseQuery, PurchaseResponse,
+    PurchaseReversalCalculation, UpdatePurchaseRequest,
 };
 use crate::modules::finance::purchases::repository::PurchaseRepository;
 
@@ -187,6 +188,55 @@ pub fn calculate_purchase_distribution(
     })
 }
 
+/// Menghitung reversal stok (RETURN_OUT) dan rekalkulasi Moving Weighted Average Cost
+/// secara deterministik saat nota pembelian dikoreksi/diedit.
+pub fn calculate_purchase_reversal_movement(
+    current_stock: Decimal,
+    average_unit_cost: Decimal,
+    old_qty_sum: Decimal,
+    old_cost_sum: Decimal,
+    item_name: &str,
+) -> Result<PurchaseReversalCalculation, AppError> {
+    let curr_stock = round_to_two_decimals(current_stock);
+    let curr_avg = round_to_two_decimals(average_unit_cost);
+    let old_qty = round_to_two_decimals(old_qty_sum);
+    let old_cost = round_to_two_decimals(old_cost_sum);
+
+    if old_qty <= Decimal::ZERO {
+        return Err(AppError::BadRequest(format!(
+            "Jumlah kuantitas reversal barang '{item_name}' harus lebih besar dari 0.00"
+        )));
+    }
+
+    if curr_stock < old_qty {
+        return Err(AppError::BadRequest(format!(
+            "Nota pembelian tidak dapat diubah karena stok fisik barang '{item_name}' di gudang ({curr_stock}) sudah terpakai kurang dari jumlah pembelian lama ({old_qty}). Gunakan Stok Opname untuk penyesuaian."
+        )));
+    }
+
+    let balance_after = round_to_two_decimals(curr_stock - old_qty);
+    let average_unit_cost_after = if balance_after == Decimal::ZERO {
+        Decimal::ZERO
+    } else {
+        let old_total_val = curr_stock * curr_avg;
+        let reverted_val = (old_total_val - old_cost).max(Decimal::ZERO);
+        round_to_two_decimals(reverted_val / balance_after)
+    };
+
+    let total_cost_value = old_cost.max(Decimal::ZERO);
+    let unit_cost = round_to_two_decimals(total_cost_value / old_qty);
+
+    Ok(PurchaseReversalCalculation {
+        quantity: old_qty,
+        delta_quantity: -old_qty,
+        balance_before: curr_stock,
+        balance_after,
+        unit_cost,
+        total_cost_value,
+        average_unit_cost_after,
+    })
+}
+
 #[async_trait]
 pub trait PurchaseService: Send + Sync {
     async fn get_purchases(&self, query: &PurchaseQuery) -> Result<PurchaseListResponse, AppError>;
@@ -194,6 +244,12 @@ pub trait PurchaseService: Send + Sync {
     async fn create_purchase(
         &self,
         req: CreatePurchaseRequest,
+        actor: &str,
+    ) -> Result<PurchaseResponse, AppError>;
+    async fn update_purchase(
+        &self,
+        id: &str,
+        req: UpdatePurchaseRequest,
         actor: &str,
     ) -> Result<PurchaseResponse, AppError>;
     async fn delete_purchase(&self, id: &str, actor: &str) -> Result<(), AppError>;
@@ -253,6 +309,42 @@ impl PurchaseService for PurchaseServiceImpl {
         let tx_date = req.transaction_date.unwrap_or_else(today_wib);
 
         self.repo.create(req, dist_result, tx_date, actor).await
+    }
+
+    async fn update_purchase(
+        &self,
+        id: &str,
+        req: UpdatePurchaseRequest,
+        actor: &str,
+    ) -> Result<PurchaseResponse, AppError> {
+        if req.location_id.trim().is_empty() {
+            return Err(AppError::BadRequest(
+                "Lokasi tujuan pengadaan wajib diisi".into(),
+            ));
+        }
+
+        let calc_inputs: Vec<PurchaseItemCalcInput> = req
+            .items
+            .iter()
+            .map(|item| PurchaseItemCalcInput {
+                quantity: item.quantity,
+                price_per_unit: item.price_per_unit,
+                allocation_type: item.allocation_type,
+                allocation_days: item.allocation_days,
+            })
+            .collect();
+
+        let dist_result = calculate_purchase_distribution(
+            &calc_inputs,
+            req.global_discount.unwrap_or(Decimal::ZERO),
+            req.global_shipping.unwrap_or(Decimal::ZERO),
+        )?;
+
+        let tx_date_opt = req.transaction_date;
+
+        self.repo
+            .update(id, req, dist_result, tx_date_opt, actor)
+            .await
     }
 
     async fn delete_purchase(&self, id: &str, actor: &str) -> Result<(), AppError> {
@@ -336,5 +428,227 @@ pub mod tests {
         // Subtotal = 100000, discount = 100001 -> must error
         let err = calculate_purchase_distribution(&items, d("100001.00"), d("0.00"));
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_t1_reversal_total_to_zero_and_repost_corrects_price_typo() {
+        use crate::modules::inventory::dto::MovementType;
+        use crate::modules::inventory::service::calculate_stock_movement;
+
+        // T-1: current_stock = 10.00, avg = 1,000,000.00 (typo), old_qty = 10.00, old_cost = 10,000,000.00
+        let rev = calculate_purchase_reversal_movement(
+            d("10.00"),
+            d("1000000.00"),
+            d("10.00"),
+            d("10000000.00"),
+            "Nutrisi AB Mix 5L",
+        )
+        .expect("reversal must succeed");
+
+        assert_eq!(rev.balance_before, d("10.00"));
+        assert_eq!(rev.balance_after, d("0.00"));
+        assert_eq!(rev.delta_quantity, d("-10.00"));
+        assert_eq!(rev.average_unit_cost_after, d("0.00"));
+        assert_eq!(rev.total_cost_value, d("10000000.00"));
+        assert_eq!(rev.unit_cost, d("1000000.00"));
+
+        // Re-Post corrected price: 10.00 @ 100,000.00
+        let repost = calculate_stock_movement(
+            rev.balance_after,
+            rev.average_unit_cost_after,
+            MovementType::StockIn,
+            d("10.00"),
+            Some(d("100000.00")),
+        )
+        .expect("repost must succeed");
+
+        assert_eq!(repost.balance_after, d("10.00"));
+        assert_eq!(repost.average_unit_cost_after, d("100000.00"));
+    }
+
+    #[test]
+    fn test_t2_reversal_partial_with_other_batch_and_repost() {
+        use crate::modules::inventory::dto::MovementType;
+        use crate::modules::inventory::service::calculate_stock_movement;
+
+        // Batch 1: 10 @ 20,000; Batch 2 (edited): 10 @ 40,000 -> stock 20, avg 30,000
+        let rev = calculate_purchase_reversal_movement(
+            d("20.00"),
+            d("30000.00"),
+            d("10.00"),
+            d("400000.00"),
+            "Rockwool",
+        )
+        .expect("partial reversal must succeed");
+
+        assert_eq!(rev.balance_after, d("10.00"));
+        assert_eq!(rev.average_unit_cost_after, d("20000.00"));
+        assert_eq!(rev.total_cost_value, d("400000.00"));
+
+        // Re-Post Batch 2 corrected: 10 @ 25,000 -> new stock 20, new avg = (200k + 250k) / 20 = 22,500
+        let repost = calculate_stock_movement(
+            rev.balance_after,
+            rev.average_unit_cost_after,
+            MovementType::StockIn,
+            d("10.00"),
+            Some(d("25000.00")),
+        )
+        .expect("repost must succeed");
+
+        assert_eq!(repost.balance_after, d("20.00"));
+        assert_eq!(repost.average_unit_cost_after, d("22500.00"));
+    }
+
+    #[test]
+    fn test_t3_reversal_clamps_non_negative_avg_cost() {
+        // current_stock = 12, avg = 10,000 (120,000), old_qty = 10, old_cost = 150,000 -> RevertedVal clamped to 0
+        let rev = calculate_purchase_reversal_movement(
+            d("12.00"),
+            d("10000.00"),
+            d("10.00"),
+            d("150000.00"),
+            "Pupuk Cair",
+        )
+        .expect("clamped reversal must succeed");
+
+        assert_eq!(rev.balance_after, d("2.00"));
+        assert_eq!(rev.average_unit_cost_after, d("0.00"));
+        assert_eq!(rev.total_cost_value, d("150000.00"));
+    }
+
+    #[test]
+    fn test_t4_guard_insufficient_stock_and_zero_qty_rejected() {
+        // T-4: current_stock = 4.00 < old_qty = 10.00
+        let err = calculate_purchase_reversal_movement(
+            d("4.00"),
+            d("25000.00"),
+            d("10.00"),
+            d("250000.00"),
+            "Nutrisi AB Mix 5L",
+        );
+        assert!(matches!(
+            err,
+            Err(AppError::BadRequest(msg))
+                if msg.contains("Nutrisi AB Mix 5L")
+                    && msg.contains("4.00")
+                    && msg.contains("10.00")
+        ));
+
+        // Guard division-by-zero ([MINOR-1])
+        let err_zero = calculate_purchase_reversal_movement(
+            d("10.00"),
+            d("25000.00"),
+            d("0.00"),
+            d("0.00"),
+            "Nutrisi AB Mix 5L",
+        );
+        assert!(matches!(err_zero, Err(AppError::BadRequest(_))));
+    }
+
+    #[tokio::test]
+    async fn test_t5_update_purchase_service_validation_before_db() {
+        struct PanicPurchaseRepo;
+        #[async_trait]
+        impl PurchaseRepository for PanicPurchaseRepo {
+            async fn find_all(&self, _q: &PurchaseQuery) -> Result<PurchaseListResponse, AppError> {
+                unreachable!()
+            }
+            async fn find_by_id(&self, _id: &str) -> Result<Option<PurchaseResponse>, AppError> {
+                unreachable!()
+            }
+            async fn create(
+                &self,
+                _req: CreatePurchaseRequest,
+                _dist: PurchaseDistributionResult,
+                _tx_date: NaiveDate,
+                _actor: &str,
+            ) -> Result<PurchaseResponse, AppError> {
+                unreachable!()
+            }
+            async fn update(
+                &self,
+                _id: &str,
+                _req: UpdatePurchaseRequest,
+                _dist: PurchaseDistributionResult,
+                _tx_date_opt: Option<NaiveDate>,
+                _actor: &str,
+            ) -> Result<PurchaseResponse, AppError> {
+                panic!("Repository must not be called when service validation fails");
+            }
+            async fn delete(&self, _id: &str, _actor: &str) -> Result<(), AppError> {
+                unreachable!()
+            }
+        }
+
+        let svc = PurchaseServiceImpl::new(Arc::new(PanicPurchaseRepo));
+
+        // 1. Empty location_id -> 400
+        let res = svc
+            .update_purchase(
+                "prc_1",
+                UpdatePurchaseRequest {
+                    transaction_date: None,
+                    supplier_id: None,
+                    supplier_name: None,
+                    location_id: "   ".into(),
+                    global_discount: None,
+                    global_shipping: None,
+                    notes: None,
+                    items: vec![],
+                },
+                "admin",
+            )
+            .await;
+        assert!(matches!(res, Err(AppError::BadRequest(_))));
+
+        // 2. Empty items -> 400
+        let res = svc
+            .update_purchase(
+                "prc_1",
+                UpdatePurchaseRequest {
+                    transaction_date: None,
+                    supplier_id: None,
+                    supplier_name: None,
+                    location_id: "loc_1".into(),
+                    global_discount: None,
+                    global_shipping: None,
+                    notes: None,
+                    items: vec![],
+                },
+                "admin",
+            )
+            .await;
+        assert!(matches!(res, Err(AppError::BadRequest(_))));
+
+        // 3. global_discount > subtotal -> 400
+        let res = svc
+            .update_purchase(
+                "prc_1",
+                UpdatePurchaseRequest {
+                    transaction_date: None,
+                    supplier_id: None,
+                    supplier_name: None,
+                    location_id: "loc_1".into(),
+                    global_discount: Some(d("500000.00")),
+                    global_shipping: None,
+                    notes: None,
+                    items: vec![
+                        crate::modules::finance::purchases::dto::CreatePurchaseItemRequest {
+                            item_id: None,
+                            item_name: "Benih".into(),
+                            category: None,
+                            unit: None,
+                            quantity: d("2.00"),
+                            price_per_unit: d("50000.00"),
+                            allocation_type: AllocationType::Shared,
+                            session_id: None,
+                            allocation_days: Some(365),
+                        },
+                    ],
+                },
+                "admin",
+            )
+            .await;
+        assert!(matches!(res, Err(AppError::BadRequest(_))));
     }
 }

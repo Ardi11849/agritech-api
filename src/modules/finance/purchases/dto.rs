@@ -64,6 +64,17 @@ pub struct PurchaseDistributionResult {
     pub items: Vec<PurchaseItemDistribution>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurchaseReversalCalculation {
+    pub quantity: Decimal,
+    pub delta_quantity: Decimal,
+    pub balance_before: Decimal,
+    pub balance_after: Decimal,
+    pub unit_cost: Decimal,
+    pub total_cost_value: Decimal,
+    pub average_unit_cost_after: Decimal,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct CreatePurchaseItemRequest {
     pub item_id: Option<String>,
@@ -88,6 +99,8 @@ pub struct CreatePurchaseRequest {
     pub notes: Option<String>,
     pub items: Vec<CreatePurchaseItemRequest>,
 }
+
+pub type UpdatePurchaseRequest = CreatePurchaseRequest;
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct PurchaseItemResponse {

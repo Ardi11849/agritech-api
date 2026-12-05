@@ -9,6 +9,7 @@ use crate::middleware::auth::AuthUser;
 #[allow(unused_imports)]
 use crate::modules::finance::purchases::dto::{
     CreatePurchaseRequest, PurchaseListResponse, PurchaseQuery, PurchaseResponse,
+    UpdatePurchaseRequest,
 };
 use crate::AppState;
 
@@ -88,6 +89,38 @@ pub async fn create_purchase(
         .await?;
     let (status, body) =
         ApiResponse::success(StatusCode::CREATED, "Nota pembelian berhasil dibuat", res);
+    Ok((status, body))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/finance/purchases/{id}",
+    tag = "Finance / Purchases",
+    security(("BearerAuth" = [])),
+    params(
+        ("id" = String, Path, description = "Purchase ID")
+    ),
+    request_body = CreatePurchaseRequest,
+    responses(
+        (status = 200, description = "Nota pembelian berhasil diperbarui (alias: /api/v1/purchases/{id})", body = ApiResponse<PurchaseResponse>),
+        (status = 400, description = "Bad Request - validasi gagal, stok terpakai, atau sesi terkunci", body = ApiResponse<()>),
+        (status = 401, description = "Unauthorized", body = ApiResponse<()>),
+        (status = 403, description = "Forbidden", body = ApiResponse<()>),
+        (status = 404, description = "Not Found", body = ApiResponse<()>)
+    )
+)]
+pub async fn update_purchase(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<String>,
+    AppJson(payload): AppJson<UpdatePurchaseRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let res = state
+        .purchase_service
+        .update_purchase(&id, payload, &auth.username)
+        .await?;
+    let (status, body) =
+        ApiResponse::success(StatusCode::OK, "Nota pembelian berhasil diperbarui", res);
     Ok((status, body))
 }
 

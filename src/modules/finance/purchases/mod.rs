@@ -16,6 +16,8 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/:id",
-            get(handler::get_purchase).delete(handler::delete_purchase),
+            get(handler::get_purchase)
+                .put(handler::update_purchase)
+                .delete(handler::delete_purchase),
         )
 }
